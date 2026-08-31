@@ -175,6 +175,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => {
     const disposeRoute = ctx.webServer.register({
       kind: 'exact',
+      access: 'public',
       path: EVENTS_ENDPOINT,
       handler: (req, res) => {
         // Named routes match ahead of the carrier's method gate; keep the old

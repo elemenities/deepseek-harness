@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { type RawData } from 'ws'
 import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import { apply as applyConnection, inject as connectionInject } from '@deepseek-ai/dsh-client-connection'
+import BrowserAuthentication from '@deepseek-ai/dsh-host-browser-authentication'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import {
@@ -52,16 +53,13 @@ function browserCookie(ctx: Context): string {
   const existing = browserCookies.get(ctx)
   if (existing !== undefined) return existing
   const origin = `http://127.0.0.1:${String(ctx.webServer.port)}`
-  const target = new URL(ctx.connection.authenticatedUrl(origin))
-  let setCookie: string | undefined
-  ctx.connection.authorizeIndex({
+  const target = new URL(ctx.webAuthentication.authenticatedUrl(origin))
+  const decision = ctx.webAuthentication.authenticate({
     method: 'GET',
     url: `${target.pathname}${target.search}`,
     headers: { host: target.host },
-  }, {
-    writeHead(_status, headers) { setCookie = headers?.['set-cookie'] },
-    end() {},
   })
+  const setCookie = decision.type === 'respond' ? decision.headers?.['set-cookie'] : undefined
   if (setCookie === undefined) throw new Error('gateway stream fixture did not receive a browser cookie')
   const cookie = setCookie.split(';', 1)[0]!
   browserCookies.set(ctx, cookie)
@@ -999,8 +997,9 @@ async function setup(
   const ctx = new Context()
   roots.push(ctx)
   if (transport) {
-    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
     provideBrowserCredentials(ctx)
+    await ctx.plugin(BrowserAuthentication)
+    await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   }
   await ctx.plugin(TypertRegistry)
   await ctx.plugin(TypertGatewayService, gatewayConfig)

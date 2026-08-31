@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
 
-/** Mutable credential-record double for Connection authentication tests. */
+/** Mutable credential-record double for browser authentication tests. */
 export class RecordCredentials {
   record: CredentialRecord | undefined
   discardWrites = false
@@ -30,7 +30,7 @@ export class RecordCredentials {
   }
 }
 
-/** Provide the record operations Connection needs during authentication setup. */
+/** Provide the record operations browser authentication needs during setup. */
 export function provideBrowserCredentials(ctx: Context): void {
   ctx.provide('credentials', new RecordCredentials() as unknown as CredentialProvider)
 }

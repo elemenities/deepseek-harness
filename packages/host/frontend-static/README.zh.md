@@ -41,7 +41,7 @@ kind: "package-reference"
 
 请求从 dist 根目录（包含 `distIndex` 的目录）提供。dist 根目录与配置的 index 路径以 HTTP 200 渲染 `index.html`；任何其他已有文件按自身 MIME 类型直接提供，未知扩展名按 `application/octet-stream` 提供。解析到根目录之外的路径以 403 拒绝，因此精心构造的路径无法读取 dist 之上的文件。dist 根目录内缺失或非文件的 target——文件缺失、目录或配置的 index 缺失——返回空 404。没有匹配具名路由的非 GET／HEAD 请求回答 405。每个成功的 index 响应都经 webserver 的 `renderIndex` 渲染，因此启动 manifest 在 `/` 与配置的 index 路径上到达页面。
 
-根路径与配置的 index 响应会在读取 HTML 前调用 `ctx.connection.authorizeIndex`。有效进程 token 会得到 303 重定向与持久浏览器 cookie；已有有效 cookie 时直接提供 index；其他 index 请求得到 Connection 所有的 401 响应。非 index 文件仍是公开静态资源。Token、cookie、过期时间与签名记录语义都归 Connection 所有。
+插件把根路径与配置的 index 路径注册为精确的 `access: 'authenticated'` 路由，再为非 index 文件与 miss 占据公开 fallback。webserver 在 index handler 前运行 `ctx.webAuthentication`，因此提供方可以交换启动凭据或拒绝请求，而无需 frontend 专用 hook。非 index 文件仍是公开静态资源。
 
 ### 可观察的失败
 
@@ -57,7 +57,7 @@ kind: "package-reference"
 
 ### 设计理念
 
-本包是围绕 `serveStatic` 的一个函数插件：`apply` 从 `distIndex` 解析出 dist 根目录，构建一个对原始 `index.html` 运行 `ctx.webServer.renderIndex` 的 `renderIndex` 闭包，并在 effect 作用域下注册回退 handler。按 webserver 的约定，席位只有单一所有者——第二次注册会抛错——且受 effect 作用域约束，因此 dispose fiber 即释放席位。
+本包是围绕 `serveStatic` 的单函数插件：`apply` 从 `distIndex` 解析 dist 根目录，构建通过 `ctx.webServer.renderIndex` 处理原始 `index.html` 的 `renderIndex` 闭包，注册 authenticated 精确 index 路由，并在一个 effect scope 下注册公开 fallback。部分注册失败会回滚所有已完成的 claim；释放 fiber 会释放全部具名路由与 fallback 席位。
 
 ### 遍历栅栏
 

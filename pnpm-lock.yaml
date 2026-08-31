@@ -652,6 +652,12 @@ importers:
       '@deepseek-ai/dsh-client-connection':
         specifier: workspace:^
         version: link:../../client/connection
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../../host/authentication
+      '@deepseek-ai/dsh-host-browser-authentication':
+        specifier: workspace:^
+        version: link:../../host/browser-authentication
       '@deepseek-ai/dsh-host-webserver':
         specifier: workspace:^
         version: link:../../host/webserver
@@ -1617,6 +1623,12 @@ importers:
       '@deepseek-ai/dsh-file-reference-local':
         specifier: workspace:^
         version: link:../../context/file-reference-local
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../../host/authentication
+      '@deepseek-ai/dsh-host-browser-authentication':
+        specifier: workspace:^
+        version: link:../../host/browser-authentication
       '@deepseek-ai/dsh-host-directory-picker-auto':
         specifier: workspace:^
         version: link:../../host/directory-picker-auto
@@ -1690,9 +1702,6 @@ importers:
 
   packages/client/connection:
     dependencies:
-      '@deepseek-ai/dsh-credentials':
-        specifier: workspace:^
-        version: link:../../credentials/credentials
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery
@@ -1712,6 +1721,12 @@ importers:
       '@deepseek-ai/dsh-commands':
         specifier: workspace:^
         version: link:../../interaction/commands
+      '@deepseek-ai/dsh-credentials':
+        specifier: workspace:^
+        version: link:../../credentials/credentials
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../../host/authentication
       '@deepseek-ai/dsh-host-directory-picker':
         specifier: workspace:^
         version: link:../../host/directory-picker
@@ -6034,6 +6049,34 @@ importers:
         specifier: workspace:^
         version: link:../../core/tools
 
+  packages/host/authentication:
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:^
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-invariants':
+        specifier: workspace:^
+        version: link:../../runtime-diagnostics/invariants
+
+  packages/host/browser-authentication:
+    dependencies:
+      '@deepseek-ai/dsh-credentials':
+        specifier: workspace:^
+        version: link:../../credentials/credentials
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../authentication
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:^
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-invariants':
+        specifier: workspace:^
+        version: link:../../runtime-diagnostics/invariants
+
   packages/host/directory-picker:
     devDependencies:
       '@deepseek-ai/cordis':
@@ -6126,12 +6169,15 @@ importers:
       '@deepseek-ai/cordis-plugin-loader':
         specifier: workspace:^
         version: link:../../../vendor/loader
-      '@deepseek-ai/dsh-client-connection':
-        specifier: workspace:^
-        version: link:../../client/connection
       '@deepseek-ai/dsh-credentials-local':
         specifier: workspace:^
         version: link:../../credentials/credentials-local
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../authentication
+      '@deepseek-ai/dsh-host-browser-authentication':
+        specifier: workspace:^
+        version: link:../browser-authentication
       '@deepseek-ai/dsh-host-webserver':
         specifier: workspace:^
         version: link:../webserver
@@ -6166,6 +6212,9 @@ importers:
 
   packages/host/webserver:
     dependencies:
+      '@deepseek-ai/dsh-host-authentication':
+        specifier: workspace:^
+        version: link:../authentication
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery

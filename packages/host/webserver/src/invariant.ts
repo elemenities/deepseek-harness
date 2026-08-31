@@ -27,8 +27,8 @@ const install: InvariantInstaller = (ctx, fail) => {
   ctx.on('internal/plugin', () => {
     const server = ctx.get('webServer') as
       | {
-        register(route: { kind: 'exact'; path: string; handler: () => void }): () => void
-        registerUpgrade(route: { path: string; handler: () => void }): () => void
+        register(route: { kind: 'exact'; access: 'public'; path: string; handler: () => void }): () => void
+        registerUpgrade(route: { access: 'public'; path: string; handler: () => void }): () => void
       }
       | undefined
     if (server === undefined) return // no webserver row in this composition
@@ -36,11 +36,20 @@ const install: InvariantInstaller = (ctx, fail) => {
     // behind, a second register throws the duplicate error — the asymmetry.
     // Each register(probe)() is one register+dispose cycle, so the probe never
     // leaves residue; a leftover from the first cycle makes the second throw.
-    const probe = { kind: 'exact' as const, path: '/__dsh_invariant_probe__', handler: () => {} }
+    const probe = {
+      kind: 'exact' as const,
+      access: 'public' as const,
+      path: '/__dsh_invariant_probe__',
+      handler: () => {},
+    }
     try {
       server.register(probe)()
       server.register(probe)()
-      const upgradeProbe = { path: '/__dsh_invariant_upgrade_probe__', handler: () => {} }
+      const upgradeProbe = {
+        access: 'public' as const,
+        path: '/__dsh_invariant_upgrade_probe__',
+        handler: () => {},
+      }
       server.registerUpgrade(upgradeProbe)()
       server.registerUpgrade(upgradeProbe)()
     } catch {

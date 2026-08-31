@@ -1,15 +1,20 @@
-/** Browser-session authentication for the Host Connection carrier. */
+/** Browser launch-token and persistent-cookie provider for Host authentication. */
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { Context, Service } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import type { CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
-import type {
-  ConnectionIndexRequest,
-  ConnectionIndexResponse,
-  ConnectionTrustRequest,
-} from './rpc.ts'
+import {
+  WebAuthentication,
+  type WebAuthenticationDecision,
+  type WebAuthenticationRequest,
+} from '@deepseek-ai/dsh-host-authentication'
+import { assertTrustedAuthority, isTrustedBrowserRequest, requestHeader } from './trust.ts'
 
-const AUTH_RECORD_KEY = credentialKey('client-connection', 'browser-session')
+export { assertTrustedAuthority, isTrustedBrowserRequest } from './trust.ts'
+
+const AUTH_RECORD_KEY = credentialKey('host-browser-authentication', 'browser-session')
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1000
 const SECRET_BYTES = 32
 const TOKEN_QUERY = 'token'
@@ -29,6 +34,14 @@ interface BrowserCookiePayload {
   readonly authority: string
   readonly issuedAt: number
   readonly expiresAt: number
+}
+
+/** Browser authentication configuration. */
+export interface Config {
+  /** Additional canonical serving authorities accepted beside loopback. */
+  readonly trustedHosts?: string[]
+  /** Absolute browser-session lifetime in days. Default: 30. */
+  readonly cookieMaxAgeDays?: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -57,18 +70,8 @@ function processLaunchToken(owner: object): string {
   return created
 }
 
-function header(
-  headers: ConnectionTrustRequest['headers'],
-  name: string,
-): string | undefined {
-  if (headers instanceof Headers) return headers.get(name) ?? undefined
-  const value = headers[name]
-  return typeof value === 'string' ? value : undefined
-}
-
-/** Canonical request authority used as the cookie name and signed audience. */
-function requestAuthority(headers: ConnectionTrustRequest['headers']): string | undefined {
-  const host = header(headers, 'host')
+function requestAuthority(headers: WebAuthenticationRequest['headers']): string | undefined {
+  const host = requestHeader(headers, 'host')
   if (host === undefined) return undefined
   try {
     return new URL(`http://${host}`).host
@@ -88,11 +91,11 @@ function storedSecret(record: CredentialRecord | undefined): Buffer | undefined 
   if (record === undefined) return undefined
   if (record.kind !== 'grant' || !isRecord(record.payload)
     || record.payload.version !== STORED_SECRET_VERSION) {
-    throw new Error('client-connection: browser-session credential record has an unsupported format')
+    throw new Error('host-browser-authentication: browser-session credential record has an unsupported format')
   }
   const secret = canonicalSecret(record.payload.secret)
   if (secret === undefined) {
-    throw new Error('client-connection: browser-session credential record has an invalid secret')
+    throw new Error('host-browser-authentication: browser-session credential record has an invalid secret')
   }
   return secret
 }
@@ -107,7 +110,6 @@ function cookieName(authority: string): string {
   return COOKIE_PREFIX + encodeBase64Url(createHash('sha256').update(authority).digest())
 }
 
-/** Read the exact generated cookie without implementing general Cookie decoding. */
 function cookieValue(headerValue: string, name: string): string | undefined {
   for (const segment of headerValue.split(';')) {
     const at = segment.indexOf('=')
@@ -117,7 +119,6 @@ function cookieValue(headerValue: string, name: string): string | undefined {
   return undefined
 }
 
-/** Serialize the fixed browser-session attributes; generated names and values are cookie-safe base64url. */
 function sessionCookie(name: string, value: string, expiresAt: number, maxAgeSeconds: number): string {
   return `${name}=${value}; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}; HttpOnly; SameSite=Strict`
 }
@@ -172,55 +173,43 @@ async function initializeSecret(credentials: CredentialProvider): Promise<Buffer
   })
   const secret = storedSecret(record)
   if (secret === undefined) {
-    throw new Error('client-connection: browser-session credential record was not created')
+    throw new Error('host-browser-authentication: browser-session credential record was not created')
   }
   return secret
 }
 
-/**
- * Process launch-token exchange and persistent signed-cookie verification.
- * Connection loads the credential provider's signing secret during activation
- * and retains it for synchronous request authentication.
- */
-export class BrowserAuth {
-  private readonly launchToken: string
-  private readonly maxAgeMilliseconds: number
+/** Browser launch-token and signed-cookie authentication provider. */
+export class BrowserAuthentication extends WebAuthentication {
+  static inject = ['credentials']
 
-  private constructor(
-    processOwner: object,
-    private readonly secret: Buffer,
-    maxAgeDays: number,
-  ) {
-    this.launchToken = processLaunchToken(processOwner)
-    this.maxAgeMilliseconds = maxAgeDays * DAY_MILLISECONDS
+  static Config: z<Config> = z.object({
+    trustedHosts: z.array(String).default([]),
+    cookieMaxAgeDays: z.natural().min(1).default(30),
+  })
+
+  private readonly launchToken: string
+  private readonly trustedHosts: readonly string[]
+  private readonly maxAgeMilliseconds: number
+  private secret!: Buffer
+
+  constructor(ctx: Context, config: Config) {
+    super(ctx)
+    this.launchToken = processLaunchToken(ctx.root)
+    this.trustedHosts = config.trustedHosts ?? []
+    for (const entry of this.trustedHosts) assertTrustedAuthority(entry)
+    this.maxAgeMilliseconds = (config.cookieMaxAgeDays ?? 30) * DAY_MILLISECONDS
     if (!Number.isSafeInteger(this.maxAgeMilliseconds)
       || !Number.isSafeInteger(Date.now() + this.maxAgeMilliseconds)) {
-      throw new Error('client-connection: cookieMaxAgeDays exceeds the safe timestamp range')
+      throw new Error('host-browser-authentication: cookieMaxAgeDays exceeds the safe timestamp range')
     }
   }
 
-  /**
-   * Initialize browser authentication and create its durable signing secret
-   * when this Harness home has none.
-   * @param processOwner - root application context retaining one token across Connection reloads.
-   * @param credentials - persistent credential provider for the Web profile.
-   * @param maxAgeDays - positive absolute browser-cookie lifetime in days.
-   * @returns initialized authentication owner with the process owner's launch token.
-   */
-  static async create(
-    processOwner: object,
-    credentials: CredentialProvider,
-    maxAgeDays: number,
-  ): Promise<BrowserAuth> {
-    return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays)
+  /** Load or create the durable cookie-signing secret before consumers activate. */
+  async [Service.init](): Promise<void> {
+    this.secret = await initializeSecret(this.ctx.credentials)
   }
 
-  /**
-   * Add this process's launch token to the ordinary application root URL.
-   * @param baseUrl - canonical browser origin without credentials.
-   * @returns root URL carrying the process token as its sole authentication input.
-   */
-  authenticatedUrl(baseUrl: string): string {
+  override authenticatedUrl(baseUrl: string): string {
     const url = new URL(baseUrl)
     url.pathname = '/'
     url.search = ''
@@ -229,21 +218,19 @@ export class BrowserAuth {
     return url.href
   }
 
-  /**
-   * Authenticate an index request. A valid root query token mints the cookie
-   * and redirects to clean `/`; a valid cookie lets the caller serve the
-   * index; every other request receives the same minimal 401 response.
-   * @param req - incoming root or configured-index request.
-   * @param res - response owned when this method returns false.
-   * @returns true only when the caller may serve index.html.
-   */
-  authorizeIndex(req: ConnectionIndexRequest, res: ConnectionIndexResponse): boolean {
-    /* v8 ignore next -- node:http always supplies url on server requests. */
-    const url = new URL(req.url ?? '/', 'http://dsh.invalid')
+  override authenticate(request: WebAuthenticationRequest): WebAuthenticationDecision {
+    if (!isTrustedBrowserRequest(request, this.trustedHosts)) {
+      return {
+        type: 'respond',
+        status: 403,
+        ...request.method === 'HEAD' ? {} : { body: 'forbidden' },
+      }
+    }
+    const url = new URL(request.url ?? '/', 'http://dsh.invalid')
     const tokens = url.searchParams.getAll(TOKEN_QUERY)
     if (tokens.length > 0) {
-      const authority = requestAuthority(req.headers)
-      if (req.method === 'GET' && url.pathname === '/' && tokens.length === 1
+      const authority = requestAuthority(request.headers)
+      if (request.method === 'GET' && url.pathname === '/' && tokens.length === 1
         && authority !== undefined && tokenMatches(tokens.join(''), this.launchToken)) {
         const issuedAt = Date.now()
         const expiresAt = issuedAt + this.maxAgeMilliseconds
@@ -253,42 +240,34 @@ export class BrowserAuth {
           issuedAt,
           expiresAt,
         }, this.secret)
-        res.writeHead(303, {
-          'cache-control': 'no-store',
-          'location': '/',
-          'referrer-policy': 'no-referrer',
-          'set-cookie': sessionCookie(
-            cookieName(authority), value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000),
-          ),
-        })
-        res.end()
-        return false
+        return {
+          type: 'respond',
+          status: 303,
+          headers: {
+            'cache-control': 'no-store',
+            'location': '/',
+            'referrer-policy': 'no-referrer',
+            'set-cookie': sessionCookie(
+              cookieName(authority), value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000),
+            ),
+          },
+        }
       }
-      if (req.method === 'GET' && url.pathname === '/' && this.isAuthenticated(req)) {
-        res.writeHead(303, {
-          'cache-control': 'no-store',
-          'location': '/',
-          'referrer-policy': 'no-referrer',
-        })
-        res.end()
-        return false
+      if (request.method === 'GET' && url.pathname === '/' && this.isAuthenticated(request)) {
+        return {
+          type: 'respond',
+          status: 303,
+          headers: { 'cache-control': 'no-store', 'location': '/', 'referrer-policy': 'no-referrer' },
+        }
       }
-      this.writeUnauthorized(req, res)
-      return false
+      return this.unauthorized(request)
     }
-    if (this.isAuthenticated(req)) return true
-    this.writeUnauthorized(req, res)
-    return false
+    return this.isAuthenticated(request) ? { type: 'allow' } : this.unauthorized(request)
   }
 
-  /**
-   * Verify the authority-bound browser cookie on a Host request.
-   * @param request - request headers carrying Host and Cookie.
-   * @returns true only for an unexpired cookie signed by this activation's loaded secret.
-   */
-  isAuthenticated(request: ConnectionTrustRequest): boolean {
+  private isAuthenticated(request: WebAuthenticationRequest): boolean {
     const authority = requestAuthority(request.headers)
-    const rawCookie = header(request.headers, 'cookie')
+    const rawCookie = requestHeader(request.headers, 'cookie')
     if (authority === undefined || rawCookie === undefined) return false
     const value = cookieValue(rawCookie, cookieName(authority))
     if (value === undefined) return false
@@ -301,13 +280,16 @@ export class BrowserAuth {
       && payload.expiresAt - payload.issuedAt <= this.maxAgeMilliseconds
   }
 
-  private writeUnauthorized(req: ConnectionIndexRequest, res: ConnectionIndexResponse): void {
-    res.writeHead(401, {
-      'cache-control': 'no-store',
-      'content-type': 'text/plain; charset=utf-8',
-    })
-    res.end(req.method === 'HEAD'
-      ? undefined
-      : 'dsh web authentication required; reopen the URL printed by dsh web.\n')
+  private unauthorized(request: WebAuthenticationRequest): WebAuthenticationDecision {
+    return {
+      type: 'respond',
+      status: 401,
+      headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' },
+      ...request.method === 'HEAD'
+        ? {}
+        : { body: 'dsh web authentication required; reopen the URL printed by dsh web.\n' },
+    }
   }
 }
+
+export default BrowserAuthentication

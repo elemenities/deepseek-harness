@@ -583,7 +583,9 @@ export class ClientModuleRegistry extends Service {
     }
 
     ctx.effect(
-      () => ctx.webServer.register({ kind: 'prefix', path: '/plugins', handler: this.serveBundle }),
+      () => ctx.webServer.register({
+        kind: 'prefix', access: 'public', path: '/plugins', handler: this.serveBundle,
+      }),
       'client-modules: bundle route',
     )
     ctx.on('webserver/index-inject', (table) => {

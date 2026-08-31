@@ -3,9 +3,9 @@
  * fallback seat: serves the built frontend directory with explicit index
  * entry points. A readable index renders at the dist root and configured index
  * path; missing paths return 404, traversal outside the dist root is 403,
- * unknown extensions ship as octet-stream, and non-GET/HEAD is 405. Every
- * index response first passes Connection's browser authentication, then the
- * webserver's index render (structured injection rows, then raw taps).
+ * unknown extensions ship as octet-stream, and non-GET/HEAD is 405. The
+ * webserver authenticates every index request before this plugin renders its
+ * response (structured injection rows, then raw taps).
  * Non-index assets stay public. The dist location is workspace knowledge of
  * the composing application, so `distIndex` is typically supplied through a
  * `!!js` expression, never hardcoded by a deployment.
@@ -14,17 +14,17 @@
 
 import type { ServerResponse } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import type {} from '@deepseek-ai/dsh-client-connection'
-import type {} from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-host-authentication'
+import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 
 /** Stable Cordis plugin name. */
 export const name = 'frontend-static'
 
-/** Services required before the authenticated fallback seat can be claimed. */
-export const inject = ['webServer', 'connection']
+/** Services required before protected index routes and the public static fallback can register. */
+export const inject = ['webServer', 'webAuthentication']
 
 /** Plugin config: the dist anchor. */
 export interface Config {
@@ -64,14 +64,12 @@ const STATIC_MISS_CODES: ReadonlySet<string | undefined> = new Set([
  * @param res - the node:http response to write.
  * @param distRoot - absolute dist root directory (resolved by the caller).
  * @param distIndex - absolute path of index.html inside distRoot.
- * @param authorizeIndex - authenticates an index response before its bytes are read.
- * @param renderIndex - produces the index.html body (structured injection
- * rendering) for the dist root and configured index path.
+ * @param renderIndex - optional index renderer; public fallback callers omit it
+ * so decoded aliases cannot reach the protected index file.
  */
 export async function serveStatic(
   pathname: string, res: ServerResponse, distRoot: string, distIndex: string,
-  authorizeIndex: () => boolean,
-  renderIndex: () => Promise<string>,
+  renderIndex?: () => Promise<string>,
 ): Promise<void> {
   const target = resolve(normalize(join(distRoot, pathname)))
   // Traversal rejection: the target must be distRoot itself (`/`) or stay under
@@ -86,7 +84,11 @@ export async function serveStatic(
   let type: string
   try {
     if (target === distRoot || target === distIndex) {
-      if (!authorizeIndex()) return
+      if (renderIndex === undefined) {
+        res.writeHead(404)
+        res.end()
+        return
+      }
       body = await renderIndex()
       type = HTML_MIME
     } else {
@@ -121,9 +123,13 @@ export function apply(ctx: Context, config: Config): void {
     const body = ctx.webServer.renderIndex(await readFile(distIndex, 'utf8'))
     return body.replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="/">`)
   }
-  ctx.effect(() => ctx.webServer.registerFallback(async (req, res) => {
-    // Non-GET/HEAD without a matching named route is 405 (fallback-only
-    // semantics: named routes own their method handling).
+  const serve = async (
+    req: Parameters<WebRoute['handler']>[0],
+    res: ServerResponse,
+    index: boolean,
+  ): Promise<void> => {
+    // Every static response supports only GET/HEAD; named index routes and the
+    // public fallback share the same method handling.
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405)
       res.end()
@@ -131,13 +137,36 @@ export function apply(ctx: Context, config: Config): void {
     }
     /* v8 ignore next -- node:http always sets url on server requests */
     const rawPath = new URL(req.url ?? '/', 'http://x').pathname
-    await serveStatic(
-      decodeURIComponent(rawPath),
-      res,
-      distRoot,
-      distIndex,
-      () => ctx.connection.authorizeIndex(req, res),
-      renderIndex,
-    )
-  }), 'frontend-static: fallback seat')
+    await serveStatic(decodeURIComponent(rawPath), res, distRoot, distIndex, index ? renderIndex : undefined)
+  }
+  const indexPath = `/${basename(distIndex)}`
+  ctx.effect(() => {
+    const disposers: Array<() => void> = []
+    try {
+      disposers.push(ctx.webServer.register({
+        kind: 'exact',
+        access: 'authenticated',
+        path: '/',
+        handler: (req, res) => serve(req, res, true),
+      }))
+      if (indexPath !== '/') {
+        disposers.push(ctx.webServer.register({
+          kind: 'exact',
+          access: 'authenticated',
+          path: indexPath,
+          handler: (req, res) => serve(req, res, true),
+        }))
+      }
+      disposers.push(ctx.webServer.registerFallback({
+        access: 'public',
+        handler: (req, res) => serve(req, res, false),
+      }))
+    } catch (error) {
+      for (const dispose of disposers.reverse()) dispose()
+      throw error
+    }
+    return () => {
+      for (const dispose of disposers.reverse()) dispose()
+    }
+  }, 'frontend-static: protected index routes and public fallback')
 }

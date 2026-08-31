@@ -607,6 +607,15 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Discriminated interaction capability: the native backend opens one OS chooser on the host display, the browse backend serves listing/creation primitives for the in-app browser; dual-face backends fill ui-workspace directory-flow slots from their browser halves (no wire advertisement).',
   },
   {
+    key: 'webAuthentication',
+    pkg: 'host-authentication',
+    title: 'Host HTTP authentication seam',
+    mode: 'seam',
+    implementations: ['host-browser-authentication'],
+    consumers: ['host-webserver', 'web-app'],
+    note: 'Providers decide protected HTTP and upgrade requests and produce authenticated launch URLs; the browser provider owns launch-token, cookie, Host, and Origin policy.',
+  },
+  {
     key: 'webServer',
     pkg: 'host-webserver',
     title: 'HTTP route registration',

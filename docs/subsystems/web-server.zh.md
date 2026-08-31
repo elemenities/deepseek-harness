@@ -17,6 +17,8 @@ type WebRouteKind = 'exact' | 'prefix'
 /** One named route registration. */
 interface WebRoute {
   kind: WebRouteKind
+  /** Required request policy. Authenticated routes fail registration without an active provider. */
+  access: WebRouteAccess
   /** Absolute pathname, no trailing slash. */
   path: string
   /** Owns the full response lifecycle (may hold the response open, e.g. SSE). */
@@ -24,7 +26,7 @@ interface WebRoute {
 }
 ```
 
-匹配顺序固定：先查 exact 表，再取最长匹配前缀，最后落到已注册的回退。注册顺序不携带任何面向请求的语义：具名路由在组合上互不相交，任何未被具名路由认领的请求都由回退席位应答；席位只有一个所有者，第二次注册会抛出异常。发布的 Web 组合用 [`dsh-host-frontend-static`](../../packages/host/frontend-static/src/index.ts) 认领席位，即遵循固定语义的 SPA dist 服务器：Connection 在读取 dist 根目录和配置 index 的 HTML 前完成认证；非 index 资产保持公开；非 GET/HEAD 返回 405，越出 dist 根目录的遍历返回 403，现有文件直接提供，缺失或不是文件的目标返回空的 404，未知扩展名按 octet-stream 发送。
+匹配顺序固定：先查 exact 表，再取最长匹配前缀，最后落到已注册的回退。每条 HTTP、upgrade 与 fallback 注册都声明 `public` 或 `authenticated`；缺少 `ctx.webAuthentication` 时受保护注册失败，服务器在分发前执行其决策。注册顺序不携带任何面向请求的语义。发布的 Web 组合把 dist 根路径与配置 index 注册为 authenticated 精确 route，再用 [`dsh-host-frontend-static`](../../packages/host/frontend-static/src/index.ts) 认领公开 fallback；非 index 资产保持公开，非 GET/HEAD 返回 405，越出 dist 根目录的遍历返回 403，现有文件直接提供，缺失或不是文件的目标返回空的 404，未知扩展名按 octet-stream 发送。
 
 ## 配置
 
@@ -44,7 +46,7 @@ interface Config {
 }
 ```
 
-`host` 只接受 `127.0.0.1`（默认姿态）和 `0.0.0.0`（刻意的网络暴露）。载体本身不拥有 TLS、认证或 Origin 策略，因此绑定到非回环地址会暴露服务器，除非组合层提供这些控制。`compression` 默认为 `none`；随附的 Web 组合选择 gzip level 1 和 1024 字节阈值。随附的 `dsh web` 命令选择 loopback 并拒绝 `--host 0.0.0.0`；其 Connection 插件为每个 Host API route 与 stream 提供 Host/Origin 校验和浏览器会话认证。其他组合自行拥有绑定与路由认证策略。dist 位置是认领席位的前端插件的组装事实。
+`host` 只接受 `127.0.0.1`（默认姿态）和 `0.0.0.0`（刻意的网络暴露）。载体不拥有 TLS；所选 `ctx.webAuthentication` 提供方拥有受保护 route 的身份与 Origin 策略。`compression` 默认为 `none`；随附的 Web 组合选择 gzip level 1 和 1024 字节阈值。随附的 `dsh web` 命令选择 loopback 并拒绝 `--host 0.0.0.0`；其浏览器认证提供方执行 Host/Origin 校验与浏览器会话认证。其他组合可以替换该提供方。dist 位置是认领席位的前端插件的组装事实。
 
 ## 服务
 
@@ -59,6 +61,33 @@ interface Config {
 ## Cordis API
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.zh.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxwebauthentication--webauthentication-abstract-seam"></a>
+
+### `ctx.webAuthentication` — `WebAuthentication` (abstract seam)
+
+Host authentication provider used by the webserver and application launcher. Providers complete initialization before serving requests so authentication remains synchronous for HTTP and upgrade dispatch.
+
+```ts cordis-catalog
+/**
+ * Decide whether one protected request may reach its registered handler.
+ * A response decision owns the status, headers, and optional body but not the
+ * Node response or socket; the webserver writes it consistently for HTTP and
+ * upgrade requests.
+ * @param request - untrusted request method, target, and headers.
+ * @returns an allow decision or the complete response to send instead.
+ */
+abstract authenticate(request: WebAuthenticationRequest): WebAuthenticationDecision
+
+/**
+ * Produce an application URL that can establish this provider's identity.
+ * @param baseUrl - clean canonical application origin.
+ * @returns a URL suitable for printing or browser handoff.
+ */
+abstract authenticatedUrl(baseUrl: string): string
+```
+
+Source: [`packages/host/authentication/src/index.ts`](../../packages/host/authentication/src/index.ts)
 
 <a id="ctxwebserver--webserver"></a>
 
@@ -88,10 +117,10 @@ registerUpgrade(route: WebUpgradeRoute): () => void
  * route matches (the SPA dist server in the shipped Web composition). One
  * owner only — a second registration throws, because two fallbacks cannot
  * compose.
- * @param handler - owns the full response lifecycle of unmatched requests.
+ * @param route - access policy and handler for unmatched requests.
  * @returns the disposer releasing the seat.
  */
-registerFallback(handler: WebRoute['handler']): () => void
+registerFallback(route: WebFallbackRoute): () => void
 
 /**
  * Register a raw-HTML index transform, the escape hatch for markup no

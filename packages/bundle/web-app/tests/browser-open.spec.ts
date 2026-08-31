@@ -29,7 +29,7 @@ afterEach(async () => {
   vi.unstubAllEnvs()
   Reflect.deleteProperty(globalThis, '__dshWebAppApply')
   Reflect.deleteProperty(globalThis, '__dshWebServer')
-  Reflect.deleteProperty(globalThis, '__dshConnection')
+  Reflect.deleteProperty(globalThis, '__dshAuthentication')
 })
 
 describe('web app browser startup', () => {
@@ -43,12 +43,11 @@ describe('web app browser startup', () => {
     internals.resolveDistIndex = () => index
 
     const webserverModule = join(root, 'webserver.mjs')
-    const connectionModule = join(root, 'connection.mjs')
+    const authenticationModule = join(root, 'authentication.mjs')
     const webAppModule = join(root, 'web-app.mjs')
     writeFileSync(webserverModule, 'export default globalThis.__dshWebServer\n')
-    writeFileSync(connectionModule, [
-      "export const inject = ['webServer']",
-      "export const apply = ctx => ctx.provide('connection', globalThis.__dshConnection)",
+    writeFileSync(authenticationModule, [
+      "export const apply = ctx => ctx.provide('webAuthentication', globalThis.__dshAuthentication)",
       '',
     ].join('\n'))
     writeFileSync(webAppModule, [
@@ -64,8 +63,8 @@ describe('web app browser startup', () => {
       '  config:',
       '    host: 127.0.0.1',
       '    port: 0',
-      '- id: connection',
-      `  name: ${pathToFileURL(connectionModule).href}`,
+      '- id: authentication',
+      `  name: ${pathToFileURL(authenticationModule).href}`,
       '- id: web-app',
       `  name: ${pathToFileURL(webAppModule).href}`,
       '  config:',
@@ -79,24 +78,20 @@ describe('web app browser startup', () => {
     const globals = globalThis as unknown as {
       __dshWebAppApply: typeof apply
       __dshWebServer: typeof WebServer
-      __dshConnection: {
+      __dshAuthentication: {
         authenticatedUrl(baseUrl: string): string
-        authorizeIndex(): boolean
-        requestRejection(): undefined
-        rpc: object
+        authenticate(): { readonly type: 'allow' }
       }
     }
     globals.__dshWebAppApply = apply
     globals.__dshWebServer = WebServer
-    globals.__dshConnection = {
+    globals.__dshAuthentication = {
       authenticatedUrl: (baseUrl) => {
         const url = new URL(baseUrl)
         url.searchParams.set('token', 'fixture-token')
         return url.href
       },
-      authorizeIndex: () => true,
-      requestRejection: () => undefined,
-      rpc: {},
+      authenticate: () => ({ type: 'allow' }),
     }
 
     let openedUrl: string | undefined

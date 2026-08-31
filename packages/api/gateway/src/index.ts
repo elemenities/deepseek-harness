@@ -35,7 +35,6 @@ import type {
 } from './types.ts'
 import {
   RemoteStreamMuxServer,
-  rejectRemoteStreamUpgrade,
 } from './stream-server.ts'
 import {
   REMOTE_EVENT_STREAM_ENDPOINT,
@@ -210,13 +209,9 @@ export class TypertGatewayService extends Service implements TypertGateway {
       )
       webCtx.effect(() => {
         const route: WebUpgradeRoute = {
+          access: 'authenticated',
           path: REMOTE_STREAM_MUX_PATH,
           handler: (req, socket, head) => {
-            const rejection = webCtx.connection.requestRejection(req)
-            if (rejection !== undefined) {
-              rejectRemoteStreamUpgrade(socket, rejection)
-              return
-            }
             mux.handleUpgrade(req, socket, head)
           },
         }

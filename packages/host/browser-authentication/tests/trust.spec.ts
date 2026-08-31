@@ -1,32 +1,32 @@
 /** Behavior of the /api browser-trust fence (rebinding + cross-site defense). */
 
 import { describe, expect, it } from 'vitest'
-import { assertTrustedAuthority, isTrustedApiRequest } from '../src/api-request-trust.ts'
+import { assertTrustedAuthority, isTrustedBrowserRequest } from '../src/trust.ts'
 
 function request(headers: Record<string, string | undefined>): { headers: Record<string, string | undefined> } {
   return { headers }
 }
 
-describe('isTrustedApiRequest', () => {
+describe('isTrustedBrowserRequest', () => {
   it('holds markerless requests to the same Host fence — a plain-HTTP browser read carries no markers', () => {
     // Over plain HTTP a browser attaches neither Origin nor Fetch-Metadata to
     // reads (EventSource, images, navigations), so a rebound-origin GET is
     // markerless and its response readable: no marker shortcut may exist.
-    expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080' }), [])).toBe(true)
-    expect(isTrustedApiRequest(request({ host: '192.168.1.5:3080' }), ['192.168.1.5'])).toBe(true)
-    expect(isTrustedApiRequest(request({ host: '192.168.1.5:3080' }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({ host: 'harness.example' }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({}), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: '127.0.0.1:3080' }), [])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: '192.168.1.5:3080' }), ['192.168.1.5'])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: '192.168.1.5:3080' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.example' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({}), [])).toBe(false)
   })
 
   it('accepts loopback Hosts in every spelling, with and without ports, for browser requests', () => {
     for (const host of ['localhost', 'localhost:3080', '127.0.0.1', '127.0.0.1:3080', '127.8.9.10:80', '[::1]', '[::1]:3080', 'LOCALHOST:3080']) {
-      expect(isTrustedApiRequest(request({ host, origin: `http://${host}` }), [])).toBe(true)
+      expect(isTrustedBrowserRequest(request({ host, origin: `http://${host}` }), [])).toBe(true)
     }
   })
 
   it('refuses a rebound Host: the attacker domain names the socket it did not expect', () => {
-    expect(isTrustedApiRequest(request({
+    expect(isTrustedBrowserRequest(request({
       host: 'evil.example:3080',
       origin: 'http://evil.example:3080',
       'sec-fetch-site': 'same-origin',
@@ -35,42 +35,42 @@ describe('isTrustedApiRequest', () => {
 
   it('accepts a declared public authority: exact on host:port entries, any port on port-less entries', () => {
     const headers = { host: 'harness.internal:3080', origin: 'http://harness.internal:3080' }
-    expect(isTrustedApiRequest(request(headers), ['harness.internal:3080'])).toBe(true)
-    expect(isTrustedApiRequest(request(headers), ['harness.internal'])).toBe(true)
-    expect(isTrustedApiRequest(request(headers), ['harness.internal:9999'])).toBe(false)
-    expect(isTrustedApiRequest(request(headers), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request(headers), ['harness.internal:3080'])).toBe(true)
+    expect(isTrustedBrowserRequest(request(headers), ['harness.internal'])).toBe(true)
+    expect(isTrustedBrowserRequest(request(headers), ['harness.internal:9999'])).toBe(false)
+    expect(isTrustedBrowserRequest(request(headers), [])).toBe(false)
   })
 
   it('matches Host, Origin, and trusted entries through WHATWG normalization (case, default port)', () => {
-    expect(isTrustedApiRequest(request({ host: 'Harness.INTERNAL:3080', origin: 'http://harness.internal:3080' }), ['harness.internal:3080'])).toBe(true)
-    expect(isTrustedApiRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['HARNESS.internal:80'])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: 'Harness.INTERNAL:3080', origin: 'http://harness.internal:3080' }), ['harness.internal:3080'])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['HARNESS.internal:80'])).toBe(true)
     // An unparsable entry never matches; it must not poison the rest of the list.
-    expect(isTrustedApiRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['bad entry', 'harness.internal'])).toBe(true)
-    expect(isTrustedApiRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['bad entry'])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['bad entry', 'harness.internal'])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['bad entry'])).toBe(false)
   })
 
   it('refuses cross-origin browser markers even on a loopback Host', () => {
     // Origin present and different → cross-site request that survived preflight rules.
-    expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', origin: 'http://evil.example' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: '127.0.0.1:3080', origin: 'http://evil.example' }), [])).toBe(false)
     // Explicit cross-site label → refused regardless of Origin.
-    expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', 'sec-fetch-site': 'cross-site' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: '127.0.0.1:3080', 'sec-fetch-site': 'cross-site' }), [])).toBe(false)
     // Opaque origin (sandboxed iframe, file: page) parses to no authority.
-    expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', origin: 'null' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: '127.0.0.1:3080', origin: 'null' }), [])).toBe(false)
   })
 
   it('accepts a same-origin browser request, with or without an Origin header', () => {
-    expect(isTrustedApiRequest(request({
+    expect(isTrustedBrowserRequest(request({
       host: 'localhost:3080',
       origin: 'http://localhost:3080',
       'sec-fetch-site': 'same-origin',
     }), [])).toBe(true)
     // Origin-less browser shapes (same-origin GETs) still carry sec-fetch-site.
-    expect(isTrustedApiRequest(request({ host: 'localhost:3080', 'sec-fetch-site': 'same-origin' }), [])).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: 'localhost:3080', 'sec-fetch-site': 'same-origin' }), [])).toBe(true)
   })
 
   it('reads Fetch Headers while preserving absent browser markers', () => {
-    expect(isTrustedApiRequest({ headers: new Headers({ host: '127.0.0.1:3080' }) }, [])).toBe(true)
-    expect(isTrustedApiRequest({
+    expect(isTrustedBrowserRequest({ headers: new Headers({ host: '127.0.0.1:3080' }) }, [])).toBe(true)
+    expect(isTrustedBrowserRequest({
       headers: new Headers({ host: '127.0.0.1:3080', origin: 'http://evil.example' }),
     }, [])).toBe(false)
   })
@@ -100,16 +100,16 @@ describe('isTrustedApiRequest', () => {
     // Defense in depth below the load-time assert: the explicit-port judgment
     // reads the parsed URL, so a trimmed `host:port ` entry stays exact.
     const trusted = ['harness.internal:3080 ']
-    expect(isTrustedApiRequest(request({ host: 'harness.internal:9999', origin: 'http://harness.internal:9999' }), trusted)).toBe(false)
-    expect(isTrustedApiRequest(request({ host: 'harness.internal:3080', origin: 'http://harness.internal:3080' }), trusted)).toBe(true)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.internal:9999', origin: 'http://harness.internal:9999' }), trusted)).toBe(false)
+    expect(isTrustedBrowserRequest(request({ host: 'harness.internal:3080', origin: 'http://harness.internal:3080' }), trusted)).toBe(true)
   })
 
   it('refuses malformed or untrusted authorities on browser requests', () => {
     const markers = { 'sec-fetch-site': 'same-origin' }
-    expect(isTrustedApiRequest(request({ ...markers }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({ ...markers, host: '' }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({ ...markers, host: 'bad host' }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({ ...markers, host: '127.0.0.999' }), [])).toBe(false)
-    expect(isTrustedApiRequest(request({ ...markers, host: '128.0.0.1' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ ...markers }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ ...markers, host: '' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ ...markers, host: 'bad host' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ ...markers, host: '127.0.0.999' }), [])).toBe(false)
+    expect(isTrustedBrowserRequest(request({ ...markers, host: '128.0.0.1' }), [])).toBe(false)
   })
 })

@@ -6,12 +6,16 @@
  * Route handlers retain direct response ownership.
  */
 
-import { createServer } from 'node:http'
+import { createServer, STATUS_CODES } from 'node:http'
 import type { IncomingMessage, ServerResponse, Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
+import type {
+  WebAuthenticationDecision,
+  WebAuthenticationResponse,
+} from '@deepseek-ai/dsh-host-authentication'
 import compressionMiddleware from 'compression'
 import Negotiator from 'negotiator'
 import { renderIndexInjections, type IndexInjection } from './injections.ts'
@@ -38,9 +42,14 @@ declare module '@deepseek-ai/cordis' {
 /** Route match kind: 'exact' matches the pathname verbatim; 'prefix' p matches p and p/<anything>. */
 export type WebRouteKind = 'exact' | 'prefix'
 
+/** Whether the webserver dispatches a route directly or through `ctx.webAuthentication`. */
+export type WebRouteAccess = 'public' | 'authenticated'
+
 /** One named route registration. */
 export interface WebRoute {
   kind: WebRouteKind
+  /** Required request policy. Authenticated routes fail registration without an active provider. */
+  access: WebRouteAccess
   /** Absolute pathname, no trailing slash. */
   path: string
   /** Owns the full response lifecycle (may hold the response open, e.g. SSE). */
@@ -49,10 +58,20 @@ export interface WebRoute {
 
 /** One exact-path HTTP upgrade registration. */
 export interface WebUpgradeRoute {
+  /** Required request policy. Authenticated upgrades fail registration without an active provider. */
+  access: WebRouteAccess
   /** Absolute pathname, no trailing slash. */
   path: string
   /** Owns protocol negotiation and the upgraded socket after dispatch. */
   handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
+}
+
+/** One fallback registration with the same explicit access policy as named routes. */
+export interface WebFallbackRoute {
+  /** Required request policy. */
+  access: WebRouteAccess
+  /** Owns the full response lifecycle of unmatched requests after authentication. */
+  handler: WebRoute['handler']
 }
 
 /** Web server listen and response-compression config. */
@@ -135,7 +154,7 @@ export class WebServer extends Service {
   private readonly upgrades = new Map<string, WebUpgradeRoute>()
   private readonly upgradedSockets = new Set<Duplex>()
   private readonly indexTaps: ((html: string) => string)[] = []
-  private fallback: WebRoute['handler'] | undefined
+  private fallback: WebFallbackRoute | undefined
   private server!: Server
   private listenedPort!: number
   private readonly gzip: NodeMiddleware | undefined
@@ -163,6 +182,7 @@ export class WebServer extends Service {
    * @returns the disposer removing the route.
    */
   register(route: WebRoute): () => void {
+    this.assertAccess(route.access)
     const table = route.kind === 'exact' ? this.exact : this.prefixes
     if (table.has(route.path)) {
       throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`)
@@ -178,6 +198,7 @@ export class WebServer extends Service {
    * @returns the disposer removing the route.
    */
   registerUpgrade(route: WebUpgradeRoute): () => void {
+    this.assertAccess(route.access)
     if (this.upgrades.has(route.path)) {
       throw new Error(`webserver: duplicate upgrade route "${route.path}"`)
     }
@@ -190,14 +211,15 @@ export class WebServer extends Service {
    * route matches (the SPA dist server in the shipped Web composition). One
    * owner only — a second registration throws, because two fallbacks cannot
    * compose.
-   * @param handler - owns the full response lifecycle of unmatched requests.
+   * @param route - access policy and handler for unmatched requests.
    * @returns the disposer releasing the seat.
    */
-  registerFallback(handler: WebRoute['handler']): () => void {
+  registerFallback(route: WebFallbackRoute): () => void {
+    this.assertAccess(route.access)
     if (this.fallback !== undefined) {
       throw new Error('webserver: fallback already registered')
     }
-    this.fallback = handler
+    this.fallback = route
     return () => { this.fallback = undefined }
   }
 
@@ -224,6 +246,11 @@ export class WebServer extends Service {
       const rawPath = new URL(req.url ?? '/', 'http://x').pathname
       const route = this.match(rawPath)
       if (route !== undefined) {
+        const decision = this.authenticationDecision(req, route.access)
+        if (decision !== undefined) {
+          writeAuthenticationResponse(res, decision)
+          return
+        }
         await route.handler(req, res)
         return
       }
@@ -233,7 +260,12 @@ export class WebServer extends Service {
         res.end()
         return
       }
-      await fallback(req, res)
+      const decision = this.authenticationDecision(req, fallback.access)
+      if (decision !== undefined) {
+        writeAuthenticationResponse(res, decision)
+        return
+      }
+      await fallback.handler(req, res)
     }
     // Last-resort guard: handle() rejecting would otherwise be an unhandled
     // rejection killing the process on one malformed request (bad %-escape,
@@ -278,6 +310,11 @@ export class WebServer extends Service {
         return
       }
       this.upgradedSockets.add(socket)
+      const decision = this.authenticationDecision(req, route.access)
+      if (decision !== undefined) {
+        writeAuthenticationUpgrade(socket, decision)
+        return
+      }
       try {
         Promise.resolve(route.handler(req, socket, head)).catch((error: unknown) => {
           this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
@@ -326,6 +363,31 @@ export class WebServer extends Service {
     return best
   }
 
+  /** Fail loud at registration and fail closed if an invalid hot-reload topology removes the provider later. */
+  private assertAccess(access: WebRouteAccess): void {
+    if (access === 'authenticated' && this.ctx.get('webAuthentication') === undefined) {
+      throw new Error('webserver: an authenticated route requires the webAuthentication service')
+    }
+  }
+
+  /** Return only response decisions; `undefined` means dispatch may continue. */
+  private authenticationDecision(
+    request: IncomingMessage,
+    access: WebRouteAccess,
+  ): WebAuthenticationResponse | undefined {
+    if (access === 'public') return undefined
+    const authentication = this.ctx.get('webAuthentication')
+    if (authentication === undefined) {
+      return {
+        status: 503,
+        headers: { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' },
+        ...request.method === 'HEAD' ? {} : { body: 'web authentication unavailable\n' },
+      }
+    }
+    const decision: WebAuthenticationDecision = authentication.authenticate(request)
+    return decision.type === 'allow' ? undefined : decision
+  }
+
   /**
    * Run an index.html body through the registered taps in registration order
    * — called by the fallback owner on every index response it renders.
@@ -362,3 +424,24 @@ export class WebServer extends Service {
 }
 
 export default WebServer
+
+function writeAuthenticationResponse(res: ServerResponse, response: WebAuthenticationResponse): void {
+  res.writeHead(response.status, response.headers)
+  res.end(response.body)
+}
+
+function writeAuthenticationUpgrade(socket: Duplex, response: WebAuthenticationResponse): void {
+  const body = response.body ?? ''
+  const headers = {
+    ...response.headers,
+    'connection': 'close',
+    'content-length': String(Buffer.byteLength(body)),
+  }
+  const lines = [
+    `HTTP/1.1 ${String(response.status)} ${STATUS_CODES[response.status] ?? 'Rejected'}`,
+    ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+    '',
+    body,
+  ]
+  socket.end(lines.join('\r\n'))
+}

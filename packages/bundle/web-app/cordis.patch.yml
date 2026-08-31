@@ -152,16 +152,18 @@
     - id: modules
       name: '@deepseek-ai/dsh-client-modules'
 
-    # Owns both ends of the web transport: node half binds the gateway to the
-    # webserver under /api; browser half is the fetch/SSE client.
+    # Browser identity provider for every authenticated HTTP and upgrade route.
+    # LAN literals derive from the active bind and invocation authorities.
+    - id: browser-authentication
+      name: '@deepseek-ai/dsh-host-browser-authentication'
+      inject: [credentials, webRuntime]
+      config:
+        trustedHosts: !!js ctx.webRuntime.trustedHosts
+
+    # Owns both ends of the web transport: node half binds the authenticated
+    # gateway to the webserver under /api; browser half is the fetch/SSE client.
     - id: connection
       name: '@deepseek-ai/dsh-client-connection'
-      inject: [webRuntime]
-      config:
-        # LAN literals derived from the active bind plus --trusted-host extras.
-        # A deployment adding authorities keeps this expression and concatenates
-        # its literals, for example: ['app.internal', ...ctx.webRuntime.trustedHosts].
-        trustedHosts: !!js ctx.webRuntime.trustedHosts
 
     - id: api-remotes
       name: '@deepseek-ai/dsh-api-remotes'

@@ -17,6 +17,8 @@ type WebRouteKind = 'exact' | 'prefix'
 /** One named route registration. */
 interface WebRoute {
   kind: WebRouteKind
+  /** Required request policy. Authenticated routes fail registration without an active provider. */
+  access: WebRouteAccess
   /** Absolute pathname, no trailing slash. */
   path: string
   /** Owns the full response lifecycle (may hold the response open, e.g. SSE). */
@@ -24,7 +26,7 @@ interface WebRoute {
 }
 ```
 
-Match order is fixed: exact table first, then longest matching prefix, then the registered fallback. Registration order carries no request-facing semantics — named routes are composed to be disjoint, and the fallback seat answers anything no named route claims; one owner only, a second registration throws. The shipped Web composition claims the seat with [`dsh-host-frontend-static`](../../packages/host/frontend-static/src/index.ts), the SPA dist server with locked semantics: Connection authenticates the dist root and configured index before their HTML is read; non-index assets remain public; non-GET/HEAD is 405, traversal outside the dist root is 403, existing files are served directly, absent or non-file targets are empty 404 responses, and unknown extensions ship as octet-stream.
+Match order is fixed: exact table first, then longest matching prefix, then the registered fallback. Every HTTP, upgrade, and fallback registration declares `public` or `authenticated`; protected registration fails without `ctx.webAuthentication`, and the server applies its decision before dispatch. Registration order carries no request-facing semantics. The shipped Web composition registers the dist root and configured index as authenticated exact routes, then claims a public fallback with [`dsh-host-frontend-static`](../../packages/host/frontend-static/src/index.ts); non-index assets remain public, non-GET/HEAD is 405, traversal outside the dist root is 403, existing files are served directly, absent or non-file targets are empty 404 responses, and unknown extensions ship as octet-stream.
 
 ## Config
 
@@ -44,7 +46,7 @@ interface Config {
 }
 ```
 
-`host` accepts only `127.0.0.1` (default posture) and `0.0.0.0` (deliberate network exposure). The carrier itself owns no TLS, authentication, or Origin policy, so a non-loopback bind exposes the server unless the composition supplies those controls. `compression` defaults to `none`; the shipped Web bundle selects gzip level 1 with a 1024-byte threshold. The shipped `dsh web` command selects loopback and rejects `--host 0.0.0.0`; its Connection plugin supplies Host/Origin checks plus browser-session authentication for every Host API route and stream. Other compositions own their bind and route-authentication policy. The dist location is an assembly fact of the frontend plugin that claims the seat.
+`host` accepts only `127.0.0.1` (default posture) and `0.0.0.0` (deliberate network exposure). The carrier owns no TLS; the selected `ctx.webAuthentication` provider owns identity and Origin policy for protected routes. `compression` defaults to `none`; the shipped Web bundle selects gzip level 1 with a 1024-byte threshold. The shipped `dsh web` command selects loopback and rejects `--host 0.0.0.0`; its browser authentication provider supplies Host/Origin checks plus browser-session authentication. Other compositions may replace that provider. The dist location is an assembly fact of the frontend plugin that claims the seat.
 
 ## The service
 
@@ -59,6 +61,33 @@ A request whose handling throws (a malformed %-escape hitting `decodeURIComponen
 ## Cordis API
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxwebauthentication--webauthentication-abstract-seam"></a>
+
+### `ctx.webAuthentication` — `WebAuthentication` (abstract seam)
+
+Host authentication provider used by the webserver and application launcher. Providers complete initialization before serving requests so authentication remains synchronous for HTTP and upgrade dispatch.
+
+```ts cordis-catalog
+/**
+ * Decide whether one protected request may reach its registered handler.
+ * A response decision owns the status, headers, and optional body but not the
+ * Node response or socket; the webserver writes it consistently for HTTP and
+ * upgrade requests.
+ * @param request - untrusted request method, target, and headers.
+ * @returns an allow decision or the complete response to send instead.
+ */
+abstract authenticate(request: WebAuthenticationRequest): WebAuthenticationDecision
+
+/**
+ * Produce an application URL that can establish this provider's identity.
+ * @param baseUrl - clean canonical application origin.
+ * @returns a URL suitable for printing or browser handoff.
+ */
+abstract authenticatedUrl(baseUrl: string): string
+```
+
+Source: [`packages/host/authentication/src/index.ts`](../../packages/host/authentication/src/index.ts)
 
 <a id="ctxwebserver--webserver"></a>
 
@@ -88,10 +117,10 @@ registerUpgrade(route: WebUpgradeRoute): () => void
  * route matches (the SPA dist server in the shipped Web composition). One
  * owner only — a second registration throws, because two fallbacks cannot
  * compose.
- * @param handler - owns the full response lifecycle of unmatched requests.
+ * @param route - access policy and handler for unmatched requests.
  * @returns the disposer releasing the seat.
  */
-registerFallback(handler: WebRoute['handler']): () => void
+registerFallback(route: WebFallbackRoute): () => void
 
 /**
  * Register a raw-HTML index transform, the escape hatch for markup no

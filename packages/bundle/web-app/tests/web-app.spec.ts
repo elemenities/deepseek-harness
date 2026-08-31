@@ -74,6 +74,7 @@ function fakeHttpServer(host: '127.0.0.1' | '0.0.0.0' = '127.0.0.1'): { server: 
   const server = {
     host,
     port: 4567,
+    register: () => () => {},
     registerFallback: (handler: unknown) => {
       fallback = handler
       return () => { fallback = undefined }
@@ -83,18 +84,16 @@ function fakeHttpServer(host: '127.0.0.1' | '0.0.0.0' = '127.0.0.1'): { server: 
   return { server, seat: () => fallback }
 }
 
-/** Deterministic Host Connection face for URL publication and frontend injection. */
-function provideConnection(ctx: Context): void {
-  ctx.provide('connection', {
+/** Deterministic Host authentication face for URL publication and frontend injection. */
+function provideAuthentication(ctx: Context): void {
+  ctx.provide('webAuthentication', {
     authenticatedUrl(baseUrl: string) {
       const url = new URL(baseUrl)
       url.pathname = '/'
       url.searchParams.set('token', 'test-token')
       return url.href
     },
-    authorizeIndex: () => true,
-    requestRejection: () => undefined,
-    rpc: {},
+    authenticate: () => ({ type: 'allow' }),
   } as never)
 }
 
@@ -120,7 +119,7 @@ describe('web-app runtime glue', () => {
     ]))
     const { server, seat } = fakeHttpServer('0.0.0.0')
     ctx.provide('webServer', server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     const contributions: BashContribution[] = []
     ctx.provide('shellEnv', {
       register: (contribution: BashContribution) => {
@@ -167,7 +166,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const openBrowser = vi.fn(async () => {})
     internals.openBrowser = openBrowser
@@ -186,7 +185,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     const contributions: BashContribution[] = []
     ctx.provide('shellEnv', {
       register: (contribution: BashContribution) => {
@@ -208,7 +207,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     apply(ctx, new Config({ openBrowser: false, printUrl: true, surfaceContext: true, trustedHosts: [] }))
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -220,7 +219,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    const first = ctx.plugin((connectionCtx: Context) => { provideConnection(connectionCtx) })
+    const first = ctx.plugin((connectionCtx: Context) => { provideAuthentication(connectionCtx) })
     await first
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     apply(ctx, new Config({ openBrowser: false, printUrl: true, surfaceContext: true, trustedHosts: [] }))
@@ -228,7 +227,7 @@ describe('web-app runtime glue', () => {
     expect(log).toHaveBeenCalledTimes(1)
 
     await first.dispose()
-    await ctx.plugin((connectionCtx: Context) => { provideConnection(connectionCtx) })
+    await ctx.plugin((connectionCtx: Context) => { provideAuthentication(connectionCtx) })
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(log).toHaveBeenCalledTimes(1)
     await ctx.fiber.dispose()
@@ -242,7 +241,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const openBrowser = vi.fn(async () => {})
     internals.openBrowser = openBrowser
@@ -261,7 +260,7 @@ describe('web-app runtime glue', () => {
     // can request the complete app immediately.
     const settled = new Context()
     settled.provide('webServer', fakeHttpServer().server)
-    provideConnection(settled)
+    provideAuthentication(settled)
     let release: () => void
     const settlement = new Promise<void>((resolve) => { release = resolve })
     provideLoader(settled, () => settlement)
@@ -282,7 +281,7 @@ describe('web-app runtime glue', () => {
     openBrowser.mockClear()
     const failed = new Context()
     failed.provide('webServer', fakeHttpServer().server)
-    provideConnection(failed)
+    provideAuthentication(failed)
     provideLoader(failed, async () => { throw new Error('boot failed') })
     apply(failed, new Config({ openBrowser: true, printUrl: true, surfaceContext: true, trustedHosts: [] }))
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -297,7 +296,7 @@ describe('web-app runtime glue', () => {
     const torn = new Context()
     const child = torn.plugin((childCtx: Context) => {
       childCtx.provide('webServer', fakeHttpServer().server)
-      provideConnection(childCtx)
+      provideAuthentication(childCtx)
     })
     await child
     let releaseTorn: () => void
@@ -321,7 +320,7 @@ describe('web-app runtime glue', () => {
     const { server } = fakeHttpServer()
     Object.defineProperty(server, 'port', { get: () => undefined })
     ctx.provide('webServer', server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     apply(ctx, new Config({ openBrowser: false, printUrl: false, surfaceContext: true, trustedHosts: [] }))
     await ctx.plugin(SystemPrompt, { persona: '' })
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -344,7 +343,7 @@ describe('web-app runtime glue', () => {
     stageDist()
     const ctx = new Context()
     ctx.provide('webServer', fakeHttpServer().server)
-    provideConnection(ctx)
+    provideAuthentication(ctx)
     internals.openBrowser = vi.fn(async () => { throw failure })
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {})

@@ -14,8 +14,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
-import * as Connection from '@deepseek-ai/dsh-client-connection'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
+import BrowserAuthentication from '@deepseek-ai/dsh-host-browser-authentication'
 import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import * as FrontendStatic from '../src/index.ts'
 
@@ -46,11 +46,11 @@ async function loadComposition(): Promise<Context> {
     '  config:',
     `    path: '${join(root, '.credentials.yaml')}'`,
     '    watch: false',
+    "- name: '@deepseek-ai/dsh-host-browser-authentication'",
     "- name: '@deepseek-ai/dsh-host-webserver'",
     '  config:',
     "    host: '127.0.0.1'",
     '    port: 0',
-    "- name: '@deepseek-ai/dsh-client-connection'",
     '- id: frontend',
     "  name: '@deepseek-ai/dsh-host-frontend-static'",
     '  config:',
@@ -64,8 +64,8 @@ async function loadComposition(): Promise<Context> {
   context.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
     ['@deepseek-ai/dsh-credentials-local', LocalCredentials],
+    ['@deepseek-ai/dsh-host-browser-authentication', BrowserAuthentication],
     ['@deepseek-ai/dsh-host-webserver', HttpServer],
-    ['@deepseek-ai/dsh-client-connection', Connection],
     ['@deepseek-ai/dsh-host-frontend-static', FrontendStatic],
   ])
   context.loader.internal = {
@@ -104,7 +104,7 @@ describe('real Loader composition', () => {
     expect(unloaded).toEqual([])
     const server = loaded.webServer
     const port = server.port
-    const launchUrl = loaded.connection.authenticatedUrl(`http://127.0.0.1:${String(port)}`)
+    const launchUrl = loaded.webAuthentication.authenticatedUrl(`http://127.0.0.1:${String(port)}`)
     const exchange = await fetch(launchUrl, { redirect: 'manual' })
     expect(exchange.status).toBe(303)
     expect(exchange.headers.get('location')).toBe('/')
@@ -187,8 +187,8 @@ describe('real Loader composition', () => {
     }
     expect(await request(port, '/api/no/such/route', authenticated())).toEqual({
       status: 404,
-      type: 'text/plain;charset=UTF-8',
-      body: 'not found',
+      type: null,
+      body: '',
     })
 
     // Traversal outside the dist root is 403, non-GET/HEAD is 405, and a
@@ -203,6 +203,6 @@ describe('real Loader composition', () => {
     expect(frontendEntry).toBeDefined()
     await frontendEntry!.fiber?.dispose()
     expect((await request(port, '/no/such/route')).status).toBe(404)
-    expect(() => server.registerFallback(() => {})).not.toThrow()
+    expect(() => server.registerFallback({ access: 'public', handler: () => {} })).not.toThrow()
   })
 })

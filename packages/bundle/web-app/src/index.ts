@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { addHarnessSourceSection } from '@deepseek-ai/dsh-app-boot'
-import type {} from '@deepseek-ai/dsh-client-connection'
+import type {} from '@deepseek-ai/dsh-host-authentication'
 import * as FrontendStatic from '@deepseek-ai/dsh-host-frontend-static'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
@@ -259,23 +259,23 @@ export function apply(ctx: Context, config: Config): void {
     })
   }
   if (config.printUrl || handoffBrowser) {
-    ctx.inject(['connection'], (connectionCtx) => {
+    ctx.inject(['webAuthentication'], (authenticationCtx) => {
       // The URL line and browser handoff are readiness signals: supervisors RPC
       // as soon as they observe the line, while a browser requests the page as
       // soon as it opens. Neither may run while sibling rows such as the /api
       // route owner are still mounting. Await Loader settlement first; a
       // hand-built tree without a Loader is already the complete tree.
       const announceReady = (): void => {
-        if (ANNOUNCED_ROOTS.has(connectionCtx.root)) return
-        const webUrl = localWebUrl(connectionCtx)
-        const authenticatedUrl = connectionCtx.connection.authenticatedUrl(webUrl)
+        if (ANNOUNCED_ROOTS.has(authenticationCtx.root)) return
+        const webUrl = localWebUrl(authenticationCtx)
+        const authenticatedUrl = authenticationCtx.webAuthentication.authenticatedUrl(webUrl)
         // Reuse the exact LAN snapshot provided to the /api trust fence.
         const lanCandidate = runtime.lanAddresses[0]
-        const port = connectionCtx.webServer.port
+        const port = authenticationCtx.webServer.port
         const lanUrl = lanCandidate === undefined
           ? undefined
-          : connectionCtx.connection.authenticatedUrl(`http://${lanCandidate}:${String(port)}`)
-        ANNOUNCED_ROOTS.add(connectionCtx.root)
+          : authenticationCtx.webAuthentication.authenticatedUrl(`http://${lanCandidate}:${String(port)}`)
+        ANNOUNCED_ROOTS.add(authenticationCtx.root)
         if (config.printUrl) {
           console.log(`dsh web: ${authenticatedUrl}${lanUrl === undefined ? '' : ` (LAN: ${lanUrl})`}`)
         }
@@ -290,7 +290,7 @@ export function apply(ctx: Context, config: Config): void {
       // This row's own activation can precede a sibling failure. The app owns
       // readiness by waiting for its Loader tree, or announces at once in a
       // hand-built tree without Loader.
-      const settled = connectionCtx.get('loader')?.await()
+      const settled = authenticationCtx.get('loader')?.await()
       if (settled === undefined) announceReady()
       else {
         void settled.then(() => {
@@ -298,8 +298,8 @@ export function apply(ctx: Context, config: Config): void {
           // SIGTERM); a URL line or browser tab for a dead server would only
           // mislead, and reading torn-down services would turn a clean shutdown
           // into a crash.
-          if (connectionCtx.get('webServer') !== undefined
-            && connectionCtx.get('connection') !== undefined) announceReady()
+          if (authenticationCtx.get('webServer') !== undefined
+            && authenticationCtx.get('webAuthentication') !== undefined) announceReady()
         // Loader reports a failed boot; this row only stays quiet.
         }, () => {})
       }

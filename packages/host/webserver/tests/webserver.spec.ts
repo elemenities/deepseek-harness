@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { WebAuthentication } from '@deepseek-ai/dsh-host-authentication'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import HttpServer, { renderIndexInjections } from '../src/index.ts'
@@ -114,6 +115,7 @@ describe('real Loader composition', () => {
     const body = 'compressible response '.repeat(8)
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/text',
       handler: (_req, res) => {
         res.writeHead(200, {
@@ -125,6 +127,7 @@ describe('real Loader composition', () => {
     })
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/stream',
       handler: (_req, res) => {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -134,6 +137,7 @@ describe('real Loader composition', () => {
     })
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/small',
       handler: (_req, res) => {
         res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '5' })
@@ -142,6 +146,7 @@ describe('real Loader composition', () => {
     })
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/events',
       handler: (_req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -150,6 +155,7 @@ describe('real Loader composition', () => {
     })
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/archive',
       handler: (_req, res) => {
         res.writeHead(200, { 'content-type': 'application/gzip' })
@@ -158,6 +164,7 @@ describe('real Loader composition', () => {
     })
     server.register({
       kind: 'exact',
+      access: 'public',
       path: '/range',
       handler: (_req, res) => {
         res.writeHead(206, { 'content-type': 'text/plain', 'content-range': 'bytes 0-15/160' })
@@ -207,9 +214,9 @@ describe('real Loader composition', () => {
     // Routing precedence: exact beats prefix, longest prefix wins, a prefix
     // route answers its own path, and routes own their method handling
     // (POST reaches a registered prefix; 405 is fallback-only semantics).
-    server.register({ kind: 'exact', path: '/probe', handler: (_req, res) => { res.writeHead(200); res.end('EXACT') } })
-    server.register({ kind: 'prefix', path: '/api', handler: (_req, res) => { res.writeHead(200); res.end('API') } })
-    server.register({ kind: 'prefix', path: '/api/deep', handler: (_req, res) => { res.writeHead(200); res.end('DEEP') } })
+    server.register({ kind: 'exact', access: 'public', path: '/probe', handler: (_req, res) => { res.writeHead(200); res.end('EXACT') } })
+    server.register({ kind: 'prefix', access: 'public', path: '/api', handler: (_req, res) => { res.writeHead(200); res.end('API') } })
+    server.register({ kind: 'prefix', access: 'public', path: '/api/deep', handler: (_req, res) => { res.writeHead(200); res.end('DEEP') } })
     expect(await request(port, '/probe')).toMatchObject({ status: 200, body: 'EXACT' })
     expect(await request(port, '/api/anything')).toMatchObject({ status: 200, body: 'API' })
     expect(await request(port, '/api/deep/leaf')).toMatchObject({ status: 200, body: 'DEEP' })
@@ -222,14 +229,14 @@ describe('real Loader composition', () => {
     expect((await request(port, '/no/such/route')).status).toBe(404)
     const untap = server.tapIndex(html => html.replace('<head>', '<head><script>window.__T__=1</script>'))
     expect(server.applyIndexTaps('<head></head>')).toContain('__T__')
-    const releaseFallback = server.registerFallback((req, res) => {
+    const releaseFallback = server.registerFallback({ access: 'public', handler: (req, res) => {
       // Decode like a real static server would — a malformed %-escape throws
       // here, probing the webserver's per-request error containment.
       decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end(server.applyIndexTaps('<head></head><body>shell</body>'))
-    })
-    expect(() => server.registerFallback(() => {})).toThrow(/fallback already registered/)
+    } })
+    expect(() => server.registerFallback({ access: 'public', handler: () => {} })).toThrow(/fallback already registered/)
     expect((await request(port, '/no/such/route')).body).toContain('__T__')
     untap()
     expect((await request(port, '/no/such/route')).body).not.toContain('__T__')
@@ -242,39 +249,41 @@ describe('real Loader composition', () => {
 
     // Duplicate (kind, path) is a misconfiguration and throws; the disposer
     // restores registrability (register/disposer symmetry).
-    expect(() => server.register({ kind: 'exact', path: '/probe', handler: () => {} }))
+    expect(() => server.register({ kind: 'exact', access: 'public', path: '/probe', handler: () => {} }))
       .toThrow(/duplicate exact route/)
-    const disposeOnce = server.register({ kind: 'exact', path: '/once', handler: (_req, res) => { res.writeHead(200); res.end('ONCE') } })
+    const disposeOnce = server.register({ kind: 'exact', access: 'public', path: '/once', handler: (_req, res) => { res.writeHead(200); res.end('ONCE') } })
     expect(await request(port, '/once')).toMatchObject({ status: 200, body: 'ONCE' })
     disposeOnce()
     expect((await request(port, '/once')).body).toContain('shell') // back to the fallback owner
-    expect(() => server.register({ kind: 'exact', path: '/once', handler: () => {} })).not.toThrow()
+    expect(() => server.register({ kind: 'exact', access: 'public', path: '/once', handler: () => {} })).not.toThrow()
 
     // Releasing the seat restores the unclaimed 404 and registrability.
     releaseFallback()
     expect((await request(port, '/no/such/route')).status).toBe(404)
-    expect(() => server.registerFallback(() => {})).not.toThrow()
+    expect(() => server.registerFallback({ access: 'public', handler: () => {} })).not.toThrow()
 
     // Upgrade routes match exact pathnames, reject duplicate ownership, and
     // become registrable again after disposal. The accepted socket stays open
     // so the teardown assertion also covers upgraded-connection ownership.
     let upgradedServerClosed = false
     const disposeUpgrade = server.registerUpgrade({
+      access: 'public',
       path: '/events',
       handler: (_req, socket) => {
         socket.once('close', () => { upgradedServerClosed = true })
         socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: dsh-test\r\n\r\n')
       },
     })
-    expect(() => server.registerUpgrade({ path: '/events', handler: () => {} }))
+    expect(() => server.registerUpgrade({ access: 'public', path: '/events', handler: () => {} }))
       .toThrow(/duplicate upgrade route/)
     const upgraded = await upgrade(port, '/events?stream=mux')
     disposeUpgrade()
-    expect(() => server.registerUpgrade({ path: '/events', handler: () => {} })).not.toThrow()
+    expect(() => server.registerUpgrade({ access: 'public', path: '/events', handler: () => {} })).not.toThrow()
 
     // The webserver contains raw-socket errors even before an upgrade handler
     // has installed its protocol implementation.
     server.registerUpgrade({
+      access: 'public',
       path: '/upgrade-error',
       handler: async (_req, socket) => {
         await Promise.resolve()
@@ -353,6 +362,43 @@ describe('real Loader composition', () => {
       { kind: 'script', placement: 'body', text: 'B' },
     ])).toBe('<script>H</script><main>x</main><script>B</script>'
       + '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>')
+  })
+
+  it('requires a provider for protected routes and enforces its decision before dispatch', async () => {
+    const loaded = await loadComposition()
+    const server = loaded.webServer
+    expect(() => server.register({
+      kind: 'exact', access: 'authenticated', path: '/protected', handler: () => {},
+    })).toThrow(/requires the webAuthentication service/u)
+
+    loaded.provide('webAuthentication', {
+      authenticate: (request: import('@deepseek-ai/dsh-host-authentication').WebAuthenticationRequest) => ({
+        type: 'respond',
+        status: 401,
+        headers: { 'x-auth-method': request.method ?? 'unknown' },
+        body: 'denied',
+      }),
+      authenticatedUrl: (url: string) => url,
+    } as unknown as WebAuthentication)
+    let handled = false
+    server.register({
+      kind: 'exact',
+      access: 'authenticated',
+      path: '/protected',
+      handler: (_req, res) => { handled = true; res.end('handler') },
+    })
+    server.register({
+      kind: 'exact',
+      access: 'public',
+      path: '/public',
+      handler: (_req, res) => { res.writeHead(200); res.end('public') },
+    })
+
+    expect(await request(server.port, '/protected')).toMatchObject({
+      status: 401, body: 'denied',
+    })
+    expect(handled).toBe(false)
+    expect(await request(server.port, '/public')).toMatchObject({ status: 200, body: 'public' })
   })
 
   it('fails the fiber when the port is already taken (fail-loud at activation)', { timeout: 60_000 }, async () => {

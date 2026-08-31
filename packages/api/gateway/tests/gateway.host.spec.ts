@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { Context, Service, symbols } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { apply as applyConnection, inject as connectionInject } from '@deepseek-ai/dsh-client-connection'
-import type { HostConnectionHandle } from '@deepseek-ai/dsh-client-connection'
+import type { WebAuthentication } from '@deepseek-ai/dsh-host-authentication'
 import type { WebServer, WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import {
   bindTypertRemote,
@@ -18,7 +18,6 @@ import {
 } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry, { type TypertContribution } from '@deepseek-ai/dsh-typert-registry'
 import TypertGatewayService, { TypertGatewayError } from '@deepseek-ai/dsh-api-gateway'
-import { provideBrowserCredentials } from './browser-credentials.ts'
 
 interface FixtureAgent {
   readonly id: string
@@ -138,9 +137,13 @@ class FakeConnectionService extends Service {
     }
   }
 
-  requestRejection(): undefined {
-    return undefined
-  }
+}
+
+function provideAuthentication(ctx: Context): void {
+  ctx.provide('webAuthentication', {
+    authenticate: () => ({ type: 'allow' }),
+    authenticatedUrl: (url: string) => url,
+  } as unknown as WebAuthentication)
 }
 
 function fakeHttpServer(routes: WebRoute[]): Pick<WebServer, 'register' | 'tapIndex' | 'port'> {
@@ -172,22 +175,6 @@ async function serveRoute(route: WebRoute): Promise<{ readonly origin: string; c
       })
     }),
   }
-}
-
-/** Exchange a Connection launch token without mounting the frontend fallback. */
-function browserCookie(connection: HostConnectionHandle, origin: string): string {
-  const target = new URL(connection.authenticatedUrl(origin))
-  let setCookie: string | undefined
-  connection.authorizeIndex({
-    method: 'GET',
-    url: `${target.pathname}${target.search}`,
-    headers: { host: target.host },
-  }, {
-    writeHead(_status, headers) { setCookie = headers?.['set-cookie'] },
-    end() {},
-  })
-  if (setCookie === undefined) throw new Error('gateway fixture did not receive an authentication cookie')
-  return setCookie.split(';', 1)[0]!
 }
 
 class FirstSharedService extends Service {
@@ -1175,7 +1162,7 @@ describe('TypertGatewayService', () => {
   it('dispatches claimed invocations through /api and leaves unclaimed endpoints to its fallback', async () => {
     const ctx = new Context().extend({ fixtureScope: 'http-caller' })
     const routes: WebRoute[] = []
-    provideBrowserCredentials(ctx)
+    provideAuthentication(ctx)
     ctx.provide('webServer', fakeHttpServer(routes) as WebServer)
     const connectionFiber = ctx.plugin({ inject: [...connectionInject], apply: applyConnection })
     await connectionFiber
@@ -1189,12 +1176,11 @@ describe('TypertGatewayService', () => {
     let strictActive = true
     expect(routes).toHaveLength(1)
     const server = await serveRoute(routes[0]!)
-    const cookie = browserCookie(ctx.connection, server.origin)
 
     try {
       const response = await fetch(`${server.origin}/api/goals/create`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           type: 'client-request',
           rpcId: 'rpc-http',
@@ -1214,7 +1200,7 @@ describe('TypertGatewayService', () => {
 
       const invalid = await fetch(`${server.origin}/api/goals/create`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           type: 'client-request',
           rpcId: 'rpc-invalid',
@@ -1238,7 +1224,7 @@ describe('TypertGatewayService', () => {
       strictActive = false
       const withdrawn = await fetch(`${server.origin}/api/goals/create`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', cookie },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           type: 'client-request',
           rpcId: 'rpc-withdrawn',
@@ -1260,7 +1246,6 @@ describe('TypertGatewayService', () => {
 
       const unclaimed = await fetch(`${server.origin}/api/legacy/list`, {
         method: 'POST',
-        headers: { cookie },
       })
       expect(unclaimed.status).toBe(404)
     } finally {

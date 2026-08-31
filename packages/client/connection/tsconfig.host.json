@@ -7,8 +7,6 @@
   },
   "files": [
     "src/api-path.ts",
-    "src/api-request-trust.ts",
-    "src/browser-auth.ts",
     "src/http-bridge.ts",
     "src/index.ts",
     "src/invariant.ts",
@@ -22,7 +20,7 @@
       "path": "../../attachment/attachment"
     },
     {
-      "path": "../../credentials/credentials"
+      "path": "../../host/authentication"
     },
     {
       "path": "../../core/session"

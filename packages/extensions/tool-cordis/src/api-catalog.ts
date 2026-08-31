@@ -2705,6 +2705,25 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'webAuthentication',
+    summary: 'Host authentication provider used by the webserver and application launcher.',
+    description: 'Host authentication provider used by the webserver and application launcher. Providers complete initialization before serving requests so authentication remains synchronous for HTTP and upgrade dispatch.',
+    methods: [
+      {
+        signature: 'abstract authenticate(request: WebAuthenticationRequest): WebAuthenticationDecision',
+        description: 'Decide whether one protected request may reach its registered handler. A response decision owns the status, headers, and optional body but not the Node response or socket; the webserver writes it consistently for HTTP and upgrade requests.',
+        parameters: [{ name: 'request', description: 'untrusted request method, target, and headers.' }],
+        returns: 'an allow decision or the complete response to send instead.',
+      },
+      {
+        signature: 'abstract authenticatedUrl(baseUrl: string): string',
+        description: 'Produce an application URL that can establish this provider\'s identity.',
+        parameters: [{ name: 'baseUrl', description: 'clean canonical application origin.' }],
+        returns: 'a URL suitable for printing or browser handoff.',
+      },
+    ],
+  },
+  {
     key: 'webhookRuntime',
     summary: 'Fire-and-forget rule runtime.',
     description: 'Fire-and-forget rule runtime. Session creation is the only built-in action.',
@@ -2741,9 +2760,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the disposer removing the route.',
       },
       {
-        signature: 'registerFallback(handler: WebRoute[\'handler\']): () => void',
+        signature: 'registerFallback(route: WebFallbackRoute): () => void',
         description: 'Claim the fallback seat: the handler answering every request no named route matches (the SPA dist server in the shipped Web composition). One owner only — a second registration throws, because two fallbacks cannot compose.',
-        parameters: [{ name: 'handler', description: 'owns the full response lifecycle of unmatched requests.' }],
+        parameters: [{ name: 'route', description: 'access policy and handler for unmatched requests.' }],
         returns: 'the disposer releasing the seat.',
       },
       {
@@ -5956,6 +5975,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface VerifiedWebhookDelivery<K extends string = string> {\n    readonly kind: K;\n    readonly source: WebhookSourceId;\n    readonly deliveryId: WebhookDeliveryId;\n    readonly event: WebhookEventOf<K>;\n    readonly receivedAt: number;\n}',
   },
   {
+    name: 'WebAuthenticationDecision',
+    declaration: 'export type WebAuthenticationDecision = {\n    readonly type: \'allow\';\n} | ({\n    readonly type: \'respond\';\n} & WebAuthenticationResponse);',
+  },
+  {
+    name: 'WebAuthenticationRequest',
+    declaration: 'export interface WebAuthenticationRequest {\n    readonly method?: string | undefined;\n    readonly url?: string | undefined;\n    readonly headers: Headers | Readonly<Record<string, string | readonly string[] | undefined>>;\n}',
+  },
+  {
+    name: 'WebAuthenticationResponse',
+    declaration: 'export interface WebAuthenticationResponse {\n    readonly status: number;\n    readonly headers?: Readonly<Record<string, string>>;\n    readonly body?: string;\n}',
+  },
+  {
     name: 'WebBootBatch',
     declaration: 'export interface WebBootBatch {\n    phase: WebBootBatchPhase;\n    url: string;\n    rev: string;\n    entries: string[];\n}',
   },
@@ -5970,6 +6001,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WebBootGraph',
     declaration: 'export interface WebBootGraph {\n    rev: string;\n    entries: WebBootEntry[];\n    batches: WebBootBatch[];\n}',
+  },
+  {
+    name: 'WebFallbackRoute',
+    declaration: 'export interface WebFallbackRoute {\n    access: WebRouteAccess;\n    handler: WebRoute[\'handler\'];\n}',
   },
   {
     name: 'WebFetchBody',
@@ -6029,7 +6064,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebRoute',
-    declaration: 'export interface WebRoute {\n    kind: WebRouteKind;\n    path: string;\n    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;\n}',
+    declaration: 'export interface WebRoute {\n    kind: WebRouteKind;\n    access: WebRouteAccess;\n    path: string;\n    handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;\n}',
+  },
+  {
+    name: 'WebRouteAccess',
+    declaration: 'export type WebRouteAccess = \'public\' | \'authenticated\';',
   },
   {
     name: 'WebRouteKind',
@@ -6061,7 +6100,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'WebUpgradeRoute',
-    declaration: 'export interface WebUpgradeRoute {\n    path: string;\n    handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;\n}',
+    declaration: 'export interface WebUpgradeRoute {\n    access: WebRouteAccess;\n    path: string;\n    handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>;\n}',
   },
   {
     name: 'WorkflowAgentEndInfo',
